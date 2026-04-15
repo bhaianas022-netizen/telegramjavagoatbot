@@ -1,0 +1,167 @@
+import os
+import re
+import requests
+from flask import Flask, request
+import telebot
+
+# ================= ENV VARIABLES =================
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+HF_TOKEN = os.getenv("HF_TOKEN")  # HuggingFace AI token
+SMM_API_KEY = os.getenv("SMM_API_KEY")
+SMM_API_URL = os.getenv("SMM_API_URL")
+
+# ================= BOT INIT =================
+bot = telebot.TeleBot(BOT_TOKEN)
+app = Flask(__name__)
+
+# ================= SERVICES =================
+services = {
+    "4678": "Instagram Followers 🚀 (1-5H)",
+    "3304": "Instagram Comments 💬 (Instant)",
+    "2904": "Story Views 👀 (Fast)",
+    "1348": "Reels Views 🎬 (30 Min)",
+    "1232": "Likes ❤️ (Fast)",
+    "2410": "Shares 🔁 (Instant)"
+}
+
+user_state = {}
+
+# ================= AI CHAT (UPGRADED TO DEEPSEEK-R1) =================
+def ai_reply(message):
+    try:
+        url = "https://router.huggingface.co/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {HF_TOKEN}",
+            "Content-Type": "application/json"
+        }
+        
+        payload = {
+            "model": "deepseek-ai/DeepSeek-R1", # Using the HF Router model
+            "messages": [
+                {"role": "system", "content": "You are Anas Max Bot, a helpful assistant for an SMM panel. Keep answers concise."},
+                {"role": "user", "content": message}
+            ],
+            "max_tokens": 500
+        }
+
+        res = requests.post(url, headers=headers, json=payload)
+        res_data = res.json()
+        
+        # Extract the AI's message
+        reply = res_data["choices"][0]["message"]["content"]
+        
+        # DeepSeek-R1 includes its thought process in <think> tags. 
+        # We use regex to remove it so the Telegram user only sees the final answer.
+        clean_reply = re.sub(r'<think>.*?</think>', '', reply, flags=re.DOTALL).strip()
+        
+        return clean_reply
+    except Exception as e:
+        print(f"AI Error: {e}")
+        return "🤖 Sorry, AI is currently resting. Try again later!"
+
+# ================= COMMANDS =================
+@bot.message_handler(commands=['start'])
+def start(msg):
+    text = "🚀 Welcome to Anas Max Bot\n\nType /services to see services\nType /order to buy\n\nOr just chat with me 😎"
+    bot.reply_to(msg, text)
+
+@bot.message_handler(commands=['services'])
+def show_services(msg):
+    text = "📋 Services:\n\n"
+    for sid, name in services.items():
+        text += f"{sid} - {name}\n"
+    bot.reply_to(msg, text)
+
+@bot.message_handler(commands=['order'])
+def order(msg):
+    user_state[msg.chat.id] = {"step": "service"}
+    bot.reply_to(msg, "🆔 Send Service ID")
+
+# ================= MESSAGE HANDLER =================
+@bot.message_handler(func=lambda message: True)
+def handle(msg):
+    chat_id = msg.chat.id
+    text = msg.text
+
+    # ===== ORDER FLOW =====
+    if chat_id in user_state:
+        step = user_state[chat_id]["step"]
+
+        if step == "service":
+            if text in services:
+                user_state[chat_id]["service"] = text
+                user_state[chat_id]["step"] = "link"
+                bot.reply_to(msg, "🔗 Send Link")
+            else:
+                bot.reply_to(msg, "❌ Invalid Service ID")
+
+        elif step == "link":
+            user_state[chat_id]["link"] = text
+            user_state[chat_id]["step"] = "quantity"
+            bot.reply_to(msg, "🔢 Send Quantity")
+
+        elif step == "quantity":
+            service = user_state[chat_id]["service"]
+            link = user_state[chat_id]["link"]
+            quantity = text
+
+            payload = {
+                "key": SMM_API_KEY,
+                "action": "add",
+                "service": service,
+                "link": link,
+                "quantity": quantity
+            }
+
+            try:
+                res = requests.post(SMM_API_URL, data=payload).json()
+                order_id = res.get("order", "N/A")
+
+                bot.reply_to(msg, f"✅ Order Placed!\nOrder ID: {order_id}")
+            except:
+                bot.reply_to(msg, "❌ Order Failed")
+
+            user_state.pop(chat_id)
+
+        return
+
+    # ===== AUTO REPLIES =====
+    if "price" in text.lower():
+        bot.reply_to(msg, "💰 Cheap & best prices available")
+        return
+
+    if "time" in text.lower():
+        bot.reply_to(msg, "⏳ Delivery: Instant to few hours")
+        return
+
+    if "safe" in text.lower():
+        bot.reply_to(msg, "🔒 100% Safe services")
+        return
+
+    # ===== AI CHAT =====
+    # If the user is not ordering and didn't trigger auto-replies, let DeepSeek-R1 answer
+    bot.send_chat_action(chat_id, 'typing') # Shows "typing..." in Telegram while AI loads
+    reply = ai_reply(text)
+    bot.reply_to(msg, reply)
+
+# ================= WEBHOOK =================
+@app.route(f"/{BOT_TOKEN}", methods=["POST"])
+def webhook():
+    json_str = request.get_data().decode("UTF-8")
+    update = telebot.types.Update.de_json(json_str)
+    bot.process_new_updates([update])
+    return "ok", 200
+
+@app.route("/")
+def index():
+    return "Bot is running!"
+
+# ================= START =================
+if __name__ == "__main__":
+    bot.remove_webhook()
+    
+    # IMPORTANT: Replace this with your ACTUAL Render URL before deploying
+    RENDER_URL = "https://your-render-url.onrender.com" 
+    
+    bot.set_webhook(url=f"{RENDER_URL}/{BOT_TOKEN}")
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
